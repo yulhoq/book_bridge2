@@ -1,0 +1,278 @@
+// ============================================================
+// Campus Book Sharing Platform — Prisma Schema
+// Source of truth: campus_book_sharing_schema.sql (PostgreSQL 15+)
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------------
+// Enums (mirroring CHECK constraints in the SQL schema)
+// ------------------------------------------------------------
+enum BookCondition {
+  new
+  good
+  fair
+  poor
+}
+
+enum BookStatus {
+  available
+  borrowed
+  unavailable
+}
+
+enum BorrowRequestStatus {
+  pending
+  approved
+  rejected
+  cancelled
+}
+
+enum BorrowTransactionStatus {
+  active
+  returned
+  overdue
+  lost
+}
+
+enum ReportStatus {
+  open
+  under_review
+  resolved
+  dismissed
+}
+
+// ------------------------------------------------------------
+// users
+// ------------------------------------------------------------
+model User {
+  id               BigInt   @id @default(autoincrement())
+  universityEmail  String   @unique @map("university_email") @db.VarChar(255)
+  studentId        String   @unique @map("student_id") @db.VarChar(50)
+  fullName         String   @map("full_name") @db.VarChar(200)
+  passwordHash     String   @map("password_hash") @db.VarChar(255)
+  profilePhotoUrl  String?  @map("profile_photo_url")
+  phoneNumber      String?  @map("phone_number") @db.VarChar(20)
+  department       String?  @db.VarChar(100)
+  reputationScore  Decimal  @default(0.00) @map("reputation_score") @db.Decimal(3, 2)
+  totalReviews     Int      @default(0) @map("total_reviews")
+  isActive         Boolean  @default(true) @map("is_active")
+  isAdmin          Boolean  @default(false) @map("is_admin")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  books                    Book[]                @relation("BookOwner")
+  borrowRequestsMade       BorrowRequest[]       @relation("Requester")
+  borrowRequestsReceived   BorrowRequest[]       @relation("RequestOwner")
+  borrowTransactionsBorrowed BorrowTransaction[] @relation("Borrower")
+  borrowTransactionsOwned  BorrowTransaction[]   @relation("TransactionOwner")
+  waitlistEntries          WaitlistEntry[]
+  reviewsGiven             Review[]              @relation("Reviewer")
+  reviewsReceived          Review[]              @relation("Reviewee")
+  notifications            Notification[]
+  wishlistItems            WishlistItem[]
+  reportsMade              Report[]              @relation("Reporter")
+  reportsAgainstUser       Report[]              @relation("ReportedUser")
+  reportsResolved          Report[]              @relation("ResolvedBy")
+
+  @@map("users")
+}
+
+// ------------------------------------------------------------
+// categories
+// ------------------------------------------------------------
+model Category {
+  id          Int     @id @default(autoincrement())
+  name        String  @unique @db.VarChar(100)
+  slug        String  @unique @db.VarChar(100)
+  description String?
+
+  books Book[]
+
+  @@map("categories")
+}
+
+// ------------------------------------------------------------
+// books
+// ------------------------------------------------------------
+model Book {
+  id                 BigInt        @id @default(autoincrement())
+  ownerId            BigInt        @map("owner_id")
+  categoryId         Int           @map("category_id")
+  title              String        @db.VarChar(300)
+  author             String        @db.VarChar(200)
+  isbn               String?       @db.VarChar(20)
+  edition            String?       @db.VarChar(50)
+  condition          BookCondition
+  status             BookStatus    @default(available)
+  coverImageUrl      String?       @map("cover_image_url")
+  description        String?
+  borrowDurationDays Int           @default(14) @map("borrow_duration_days")
+  totalBorrows       Int           @default(0) @map("total_borrows")
+  isActive           Boolean       @default(true) @map("is_active")
+  createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  owner              User               @relation("BookOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  category           Category           @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  borrowRequests     BorrowRequest[]
+  borrowTransactions BorrowTransaction[]
+  waitlistEntries    WaitlistEntry[]
+  wishlistItems      WishlistItem[]
+  reports            Report[]
+
+  @@index([ownerId], map: "idx_books_owner")
+  @@index([categoryId], map: "idx_books_category")
+  @@index([status], map: "idx_books_status")
+  @@map("books")
+}
+
+// ------------------------------------------------------------
+// borrow_requests
+// Note: ownerId intentionally denormalized from books.owner_id
+// ------------------------------------------------------------
+model BorrowRequest {
+  id           BigInt               @id @default(autoincrement())
+  bookId       BigInt               @map("book_id")
+  requesterId  BigInt               @map("requester_id")
+  ownerId      BigInt               @map("owner_id")
+  status       BorrowRequestStatus  @default(pending)
+  message      String?
+  requestedAt  DateTime             @default(now()) @map("requested_at") @db.Timestamptz
+  respondedAt  DateTime?            @map("responded_at") @db.Timestamptz
+
+  book        Book                @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  requester   User                @relation("Requester", fields: [requesterId], references: [id], onDelete: Cascade)
+  owner       User                @relation("RequestOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  transaction BorrowTransaction?
+
+  @@index([bookId, requesterId], map: "idx_borrow_requests_composite")
+  @@map("borrow_requests")
+}
+
+// ------------------------------------------------------------
+// borrow_transactions
+// ------------------------------------------------------------
+model BorrowTransaction {
+  id                       BigInt                    @id @default(autoincrement())
+  requestId                BigInt?                   @unique @map("request_id")
+  bookId                   BigInt                    @map("book_id")
+  borrowerId               BigInt                    @map("borrower_id")
+  ownerId                  BigInt                    @map("owner_id")
+  borrowedDate             DateTime                  @map("borrowed_date") @db.Date
+  dueDate                  DateTime                  @map("due_date") @db.Date
+  returnedDate             DateTime?                 @map("returned_date") @db.Date
+  status                   BorrowTransactionStatus   @default(active)
+  returnConfirmedByOwner   Boolean                   @default(false) @map("return_confirmed_by_owner")
+
+  request  BorrowRequest? @relation(fields: [requestId], references: [id], onDelete: SetNull)
+  book     Book           @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  borrower User           @relation("Borrower", fields: [borrowerId], references: [id], onDelete: Cascade)
+  owner    User           @relation("TransactionOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  reviews  Review[]
+
+  @@index([borrowerId], map: "idx_borrow_transactions_borrower")
+  @@map("borrow_transactions")
+}
+
+// ------------------------------------------------------------
+// waitlist_entries
+// ------------------------------------------------------------
+model WaitlistEntry {
+  id       BigInt   @id @default(autoincrement())
+  bookId   BigInt   @map("book_id")
+  userId   BigInt   @map("user_id")
+  position Int
+  joinedAt DateTime @default(now()) @map("joined_at") @db.Timestamptz
+
+  book Book @relation(fields: [bookId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([bookId, userId])
+  @@index([bookId, position], map: "idx_waitlist_composite")
+  @@map("waitlist_entries")
+}
+
+// ------------------------------------------------------------
+// reviews
+// ------------------------------------------------------------
+model Review {
+  id            BigInt   @id @default(autoincrement())
+  transactionId BigInt   @map("transaction_id")
+  reviewerId    BigInt   @map("reviewer_id")
+  revieweeId    BigInt   @map("reviewee_id")
+  rating        Int      @db.SmallInt
+  comment       String?
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  transaction BorrowTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  reviewer    User              @relation("Reviewer", fields: [reviewerId], references: [id], onDelete: Cascade)
+  reviewee    User              @relation("Reviewee", fields: [revieweeId], references: [id], onDelete: Cascade)
+
+  @@unique([transactionId, reviewerId])
+  @@map("reviews")
+}
+
+// ------------------------------------------------------------
+// notifications
+// ------------------------------------------------------------
+model Notification {
+  id                 BigInt   @id @default(autoincrement())
+  recipientId        BigInt   @map("recipient_id")
+  type               String   @db.VarChar(50)
+  title              String   @db.VarChar(200)
+  message            String
+  isRead             Boolean  @default(false) @map("is_read")
+  relatedObjectType  String?  @map("related_object_type") @db.VarChar(50)
+  relatedObjectId    BigInt?  @map("related_object_id")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  recipient User @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, isRead], map: "idx_notifications_composite")
+  @@map("notifications")
+}
+
+// ------------------------------------------------------------
+// wishlist_items
+// ------------------------------------------------------------
+model WishlistItem {
+  userId  BigInt   @map("user_id")
+  bookId  BigInt   @map("book_id")
+  addedAt DateTime @default(now()) @map("added_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  book Book @relation(fields: [bookId], references: [id], onDelete: Cascade)
+
+  @@id([userId, bookId])
+  @@map("wishlist_items")
+}
+
+// ------------------------------------------------------------
+// reports
+// ------------------------------------------------------------
+model Report {
+  id              BigInt        @id @default(autoincrement())
+  reporterId      BigInt        @map("reporter_id")
+  reportedUserId  BigInt?       @map("reported_user_id")
+  reportedBookId  BigInt?       @map("reported_book_id")
+  reason          String
+  status          ReportStatus  @default(open)
+  resolvedBy      BigInt?       @map("resolved_by")
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  resolvedAt      DateTime?     @map("resolved_at") @db.Timestamptz
+
+  reporter     User  @relation("Reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  reportedUser User? @relation("ReportedUser", fields: [reportedUserId], references: [id], onDelete: Cascade)
+  reportedBook Book? @relation(fields: [reportedBookId], references: [id], onDelete: Cascade)
+  resolver     User? @relation("ResolvedBy", fields: [resolvedBy], references: [id], onDelete: SetNull)
+
+  @@map("reports")
+}
